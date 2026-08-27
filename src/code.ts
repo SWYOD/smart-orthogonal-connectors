@@ -65,10 +65,10 @@ figma.ui.onmessage = async (message: {
       const result = await updateAllSmartConnectors(true)
       await sendState(`Updated ${result.updated}; broken ${result.broken}.`)
     } else if (message.type === 'bake') {
-      const result = await bakeSmartConnectors()
+      const result = await bakeSmartConnectors(message.id ? [message.id] : undefined)
       await sendState(`Baked ${result.baked}; skipped ${result.skipped}.`)
     } else if (message.type === 'unbake') {
-      const result = await unbakeSmartConnectors()
+      const result = await unbakeSmartConnectors(message.id ? [message.id] : undefined)
       await sendState(`Unbaked ${result.unbaked}.`)
     } else if (message.type === 'select') {
       await selectSmartConnector({ connectorId: message.id })

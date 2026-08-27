@@ -825,6 +825,104 @@ export async function updateAllSmartConnectors(force = true): Promise<{ updated:
   return { updated, broken }
 }
 
+/** Nearest FRAME ancestor of `node` (not group/section/page) — the frame the
+ *  endpoint is actually drawn inside, stopping at the FIRST frame found
+ *  going up, never further. Deliberately does NOT walk all the way to the
+ *  page: a node's outermost page-level ancestor in a real file is often a
+ *  huge organizational SECTION containing hundreds of unrelated frames —
+ *  wrapping or moving that would be a wildly oversized, dangerous mutation
+ *  for what's meant to be "the frame this one diagram's boxes live in." */
+export function nearestFrame(node: SceneNode): FrameNode | null {
+  let current: BaseNode | null = node.parent
+  while (current && current.type !== 'PAGE') {
+    if (current.type === 'FRAME') return current
+    current = current.parent
+  }
+  return null
+}
+
+/** Grows `wrapper` to include `box` (an absolute bounding box), moving its
+ *  origin only if `box` extends further left/up than its current bounds —
+ *  and when the origin does move, shifts every existing child by the same
+ *  delta first so their own absolute position doesn't silently jump (their
+ *  x/y is relative to the wrapper's origin). First child adopts `box`
+ *  exactly rather than "growing" from the frame's arbitrary creation size. */
+function growWrapper(wrapper: FrameNode, box: { x: number; y: number; width: number; height: number }): void {
+  if (wrapper.children.length === 0) {
+    wrapper.x = box.x
+    wrapper.y = box.y
+    wrapper.resize(Math.max(1, box.width), Math.max(1, box.height))
+    return
+  }
+  const newMinX = Math.min(wrapper.x, box.x)
+  const newMinY = Math.min(wrapper.y, box.y)
+  const newMaxX = Math.max(wrapper.x + wrapper.width, box.x + box.width)
+  const newMaxY = Math.max(wrapper.y + wrapper.height, box.y + box.height)
+  const dx = wrapper.x - newMinX
+  const dy = wrapper.y - newMinY
+  if (dx > 0 || dy > 0) {
+    for (const child of wrapper.children) {
+      child.x += dx
+      child.y += dy
+    }
+  }
+  wrapper.x = newMinX
+  wrapper.y = newMinY
+  wrapper.resize(Math.max(1, newMaxX - newMinX), Math.max(1, newMaxY - newMinY))
+}
+
+/** Reparents `node` into `wrapper`, growing the wrapper first (see above)
+ *  and then correcting `node`'s x/y so its absolute position doesn't move —
+ *  `appendChild` alone leaves the old page-relative numbers in place,
+ *  wrongly reinterpreted in the wrapper's coordinate space otherwise. */
+function moveIntoWrapper(node: SceneNode, wrapper: FrameNode): void {
+  const box = node.absoluteBoundingBox
+  if (!box) return
+  growWrapper(wrapper, box)
+  wrapper.appendChild(node)
+  node.x = box.x - wrapper.x
+  node.y = box.y - wrapper.y
+}
+
+/** Fallback for when the two endpoints have no existing common frame
+ *  ancestor at all (different top-level frames — the case
+ *  `commonContainerFrame` can't help with). Creates (or reuses, within this
+ *  one Bake pass) a new page-level frame and moves each endpoint's own
+ *  `nearestFrame` into it — same manual workaround a user would do by hand.
+ *  `tracker` maps a frame id already moved this pass to the wrapper it's
+ *  now in, so later connectors reusing one of those same frames grow the
+ *  SAME wrapper instead of creating another one or double-moving anything.
+ *  If both endpoints' frames are already in two DIFFERENT wrappers from
+ *  earlier in this pass, merging them isn't attempted — that connector is
+ *  left unbaked. */
+function ensureWrapped(a: SceneNode, b: SceneNode, tracker: Map<string, FrameNode>): FrameNode | null {
+  const frameA = nearestFrame(a)
+  const frameB = nearestFrame(b)
+  if (!frameA || !frameB || frameA.id === frameB.id) return null
+  const existingA = tracker.get(frameA.id)
+  const existingB = tracker.get(frameB.id)
+  if (existingA && existingB) return existingA.id === existingB.id ? existingA : null
+  const wrapper =
+    existingA ??
+    existingB ??
+    (() => {
+      const frame = figma.createFrame()
+      frame.name = 'Smart Connectors Group'
+      frame.fills = []
+      frame.clipsContent = false
+      return frame
+    })()
+  if (!existingA) {
+    moveIntoWrapper(frameA, wrapper)
+    tracker.set(frameA.id, wrapper)
+  }
+  if (!existingB) {
+    moveIntoWrapper(frameB, wrapper)
+    tracker.set(frameB.id, wrapper)
+  }
+  return wrapper
+}
+
 /** Explicit, user-triggered "Bake" action — moves every connector (and its
  *  label) that has a common frame ancestor for its two endpoints from the
  *  page into that frame, so it shows up in Figma's Prototype presentation
@@ -837,21 +935,26 @@ export async function updateAllSmartConnectors(force = true): Promise<{ updated:
  *  container's `layoutMode` isn't `'NONE'`, which is exactly Figma's own
  *  "remove from auto layout flow, use manual position" per-child override —
  *  the container's layout is left completely alone, nothing else in it
- *  moves. Connectors whose endpoints have no common frame ancestor
- *  (different top-level frames, or directly on the page) are left exactly
- *  where they are — there's no frame to bake them into. Idempotent:
- *  already-baked connectors are skipped (checked by parent id) so running
- *  it again is always safe. */
-export async function bakeSmartConnectors(): Promise<{ baked: number; skipped: number }> {
+ *  moves.
+ *
+ *  Endpoints with NO existing common frame ancestor (different top-level
+ *  frames) are no longer just skipped — `ensureWrapped` creates (or grows)
+ *  a new wrapper frame around each endpoint's own nearest frame first, so
+ *  there's something to bake into.
+ *
+ *  Idempotent: already-baked connectors are skipped (checked by parent id)
+ *  so running it again is always safe. */
+export async function bakeSmartConnectors(): Promise<{ baked: number; skipped: number; wrapped: number }> {
   const nodes = await connectorNodes()
   let baked = 0
   let skipped = 0
+  const wrapperTracker = new Map<string, FrameNode>()
   for (const node of nodes) {
     const data = parseData(node)
     if (!data) { skipped += 1; continue }
     const [a, b] = await Promise.all([figma.getNodeByIdAsync(data.aId), figma.getNodeByIdAsync(data.bId)])
     if (!isSceneNode(a) || !isSceneNode(b)) { skipped += 1; continue }
-    const container = commonContainerFrame(a, b)
+    const container = commonContainerFrame(a, b) ?? ensureWrapped(a, b, wrapperTracker)
     if (!container) { skipped += 1; continue }
     try {
       if (node.parent?.id !== container.id) container.appendChild(node)
@@ -870,7 +973,8 @@ export async function bakeSmartConnectors(): Promise<{ baked: number; skipped: n
     }
   }
   await updateAllSmartConnectors(true)
-  return { baked, skipped }
+  const wrapped = new Set([...wrapperTracker.values()].map((frame) => frame.id)).size
+  return { baked, skipped, wrapped }
 }
 
 /** Reverses bakeSmartConnectors() — moves every currently-baked connector
