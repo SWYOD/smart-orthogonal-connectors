@@ -37,6 +37,7 @@ figma.ui.onmessage = async (message: {
   config?: Record<string, unknown>
   drawEnabled?: boolean
   arrangeEnabled?: boolean
+  topology?: string
   frameGapX?: number
   frameGapY?: number
   sectionPadding?: number
@@ -50,6 +51,7 @@ figma.ui.onmessage = async (message: {
         config: message.config ?? {},
         drawEnabled: message.drawEnabled,
         arrangeEnabled: message.arrangeEnabled,
+        topology: message.topology,
         frameGapX: message.frameGapX,
         frameGapY: message.frameGapY,
         sectionPadding: message.sectionPadding
