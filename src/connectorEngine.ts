@@ -13,6 +13,17 @@ export type SmartConnectorArrow = 'NONE' | 'ARROW_LINES' | 'ARROW_EQUILATERAL' |
 export type SmartConnectorLabelAlign = 'START' | 'CENTER' | 'END'
 export type SmartConnectorLabelBackground = 'NONE' | 'PAGE' | 'CUSTOM'
 
+/** Живой биндинг цветового поля на переменную/стиль Figma вместо статичного
+ *  hex — портировано из web-to-figma (Batch 2, Package E follow-up).
+ *  Standalone-UI пока не даёт выбрать переменную/стиль (нет своего пикера),
+ *  но схема и рендер должны понимать это поле, чтобы .fig-файл, открытый
+ *  здесь после правки в Design Toolkit, не терял/не портил биндинг. `id` —
+ *  id переменной или paint-стиля файла. */
+export interface SmartConnectorColorBinding {
+  kind: 'VARIABLE' | 'STYLE'
+  id: string
+}
+
 export interface SmartConnectorConfig {
   sideA: SmartConnectorSide
   sideB: SmartConnectorSide
@@ -32,6 +43,7 @@ export interface SmartConnectorConfig {
   arrowB: SmartConnectorArrow
   color: string
   opacity: number
+  colorBinding: SmartConnectorColorBinding | null
   linked: boolean
   labelText: string
   labelPosition: number
@@ -42,8 +54,10 @@ export interface SmartConnectorConfig {
   labelFontSize: number
   labelTextColor: string
   labelTextOpacity: number
+  labelTextColorBinding: SmartConnectorColorBinding | null
   labelBorderColor: string
   labelBorderOpacity: number
+  labelBorderColorBinding: SmartConnectorColorBinding | null
   labelBackground: SmartConnectorLabelBackground
   labelBackgroundColor: string
   labelBackgroundOpacity: number
@@ -71,6 +85,7 @@ type SmartConnectorData = SmartConnectorDataV2
 const NAMESPACE = 'swyod_smart_connectors'
 const DATA_KEY = 'smart-connector'
 const LABEL_DATA_KEY = 'smart-connector-label'
+const CONTAINER_INDEX_KEY = 'smart-connector-containers'
 const DEBOUNCE_MS = 250
 const GEOMETRY_PROPERTIES = new Set<string>([
   'x', 'y', 'width', 'height', 'rotation', 'relativeTransform',
@@ -81,7 +96,91 @@ const GEOMETRY_PROPERTIES = new Set<string>([
 
 let knownOwnedIds = new Set<string>()
 let watchedEndpointIds = new Set<string>()
+/** Ids of every ancestor (frame, group, section, ...) of every watched
+ *  endpoint, up to but excluding the page. An endpoint's own `x`/`y`
+ *  properties don't change when its PARENT moves — only its
+ *  `absoluteBoundingBox` does — so the watcher also needs to react to a
+ *  geometry change on one of these, not just on the endpoint itself,
+ *  otherwise dragging a container frame around silently leaves every
+ *  connector attached to something inside it un-rerouted. */
+let watchedAncestorIds = new Set<string>()
 let labelByConnectorId = new Map<string, string>()
+/** Frames a connector/label has been reparented into (see `commonContainerFrame`
+ *  below — connectors are page-level by default so they never become
+ *  auto-layout/grid children, but a page-level sibling never appears in
+ *  Figma's Prototype presentation, which only renders a frame's own
+ *  subtree). Persisted on the page's own plugin data so `refreshOwnedIndex`/
+ *  `connectorNodes` can shallow-scan exactly these frames' direct children
+ *  in addition to the page — bounded by actual usage, NOT a recursive
+ *  document scan (that previously made Figma unusably slow, see the
+ *  ecosystem's shared PROJECT_MEMORY.md — must never come back). */
+let containerFrameIds = new Set<string>()
+
+function loadContainerIndex(): void {
+  try {
+    const raw = figma.currentPage.getPluginData(CONTAINER_INDEX_KEY)
+    const parsed = raw ? (JSON.parse(raw) as unknown) : []
+    containerFrameIds = new Set(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [])
+  } catch {
+    containerFrameIds = new Set()
+  }
+}
+
+function persistContainerIndex(): void {
+  figma.currentPage.setPluginData(CONTAINER_INDEX_KEY, JSON.stringify([...containerFrameIds]))
+}
+
+function registerContainer(frameId: string): void {
+  if (containerFrameIds.has(frameId)) return
+  containerFrameIds.add(frameId)
+  persistContainerIndex()
+}
+
+/** Absolute→local translation offset for an UNROTATED/unskewed/unscaled
+ *  frame only — returns null otherwise, and callers must then leave the
+ *  connector page-level instead. Correctly placing axis-aligned routing
+ *  geometry inside a rotated parent would require counter-rotating every
+ *  vertex, not just translating the anchor point; not attempted here, it's
+ *  a materially harder problem than the common (unrotated frame) case this
+ *  fix targets. */
+export function frameOffset(frame: FrameNode): { x: number; y: number } | null {
+  const [[a, c, tx], [b, d, ty]] = frame.absoluteTransform
+  const EPS = 0.001
+  if (Math.abs(a - 1) > EPS || Math.abs(d - 1) > EPS || Math.abs(b) > EPS || Math.abs(c) > EPS) return null
+  return { x: tx, y: ty }
+}
+
+/** Every ancestor (frame, group, section, ...) of `node`, nearest first, up
+ *  to but excluding the page. */
+function ancestorChain(node: BaseNode): BaseNode[] {
+  const chain: BaseNode[] = []
+  let current: BaseNode | null = node.parent
+  while (current && current.type !== 'PAGE') {
+    chain.push(current)
+    current = current.parent
+  }
+  return chain
+}
+
+/** Nearest common FRAME ancestor of two endpoint nodes, if one exists and
+ *  is unrotated — used to reparent a connector (and its label) into it so
+ *  it shows up in Figma's Prototype presentation. Endpoints living in
+ *  different top-level frames (or directly on the page) have no common
+ *  frame; the connector then stays page-level. */
+export function commonContainerFrame(a: SceneNode, b: SceneNode): FrameNode | null {
+  const bAncestors = new Set(ancestorChain(b))
+  for (const node of ancestorChain(a)) {
+    if (node.type === 'FRAME' && bAncestors.has(node) && frameOffset(node)) return node
+  }
+  return null
+}
+
+/** Registers `node`'s whole ancestor chain into `watchedAncestorIds` — see
+ *  that set's own doc comment for why the watcher needs this. */
+function registerWatchedAncestors(node: BaseNode): void {
+  for (const ancestor of ancestorChain(node)) watchedAncestorIds.add(ancestor.id)
+}
+
 /** Last geometry actually written per connector — lets connector-to-connector
  *  chains re-route through the watcher (see installSmartConnectorWatcher)
  *  without a feedback loop: a connector's own re-render touches x/y/width/
@@ -96,11 +195,11 @@ export const smartConnectorDefaults: SmartConnectorConfig = {
   marginA: 16, marginB: 16, routingPadding: 48, laneGap: 24,
   lineShape: 'ORTHOGONAL', cornerRadius: 8, strokeWeight: 2,
   strokeStyle: 'SOLID', dash: 8, gap: 6,
-  arrowA: 'NONE', arrowB: 'ARROW_LINES', color: '#1F2937', opacity: 1,
+  arrowA: 'NONE', arrowB: 'ARROW_LINES', color: '#1F2937', opacity: 1, colorBinding: null,
   linked: true, labelText: '', labelPosition: 0.5, labelAlign: 'CENTER',
   labelPaddingX: 8, labelPaddingY: 6, labelFontWeight: 'MEDIUM', labelFontSize: 14,
-  labelTextColor: '#111111', labelTextOpacity: 1,
-  labelBorderColor: '#111111', labelBorderOpacity: 1,
+  labelTextColor: '#111111', labelTextOpacity: 1, labelTextColorBinding: null,
+  labelBorderColor: '#111111', labelBorderOpacity: 1, labelBorderColorBinding: null,
   labelBackground: 'PAGE', labelBackgroundColor: '#FFFFFF', labelBackgroundOpacity: 1,
   labelBorderWidth: 0, labelCornerRadius: 8
 }
@@ -126,6 +225,14 @@ function color(value: unknown, fallback: string): string {
   return typeof value === 'string' && colorPattern.test(value) ? value.toUpperCase() : fallback
 }
 
+function normalizeBinding(value: unknown): SmartConnectorColorBinding | null {
+  if (!value || typeof value !== 'object') return null
+  const kind = (value as Record<string, unknown>).kind
+  const id = (value as Record<string, unknown>).id
+  if ((kind === 'VARIABLE' || kind === 'STYLE') && typeof id === 'string' && id) return { kind, id }
+  return null
+}
+
 export function configFrom(input: Partial<SmartConnectorConfig> = {}): SmartConnectorConfig {
   const value: SmartConnectorConfig = { ...smartConnectorDefaults, ...input }
   value.sideA = validSide(value.sideA) ? value.sideA : smartConnectorDefaults.sideA
@@ -146,6 +253,7 @@ export function configFrom(input: Partial<SmartConnectorConfig> = {}): SmartConn
   value.arrowB = validArrow(value.arrowB) ? value.arrowB : smartConnectorDefaults.arrowB
   value.color = color(value.color, smartConnectorDefaults.color)
   value.opacity = clamp(Number(value.opacity), 0, 1)
+  value.colorBinding = normalizeBinding(value.colorBinding)
   value.linked = value.linked !== false
   value.labelText = String(value.labelText ?? '').slice(0, 500)
   value.labelPosition = clamp(Number(value.labelPosition), 0, 1)
@@ -156,8 +264,10 @@ export function configFrom(input: Partial<SmartConnectorConfig> = {}): SmartConn
   value.labelFontSize = clamp(Number(value.labelFontSize), 6, 200)
   value.labelTextColor = color(value.labelTextColor, smartConnectorDefaults.labelTextColor)
   value.labelTextOpacity = clamp(Number(value.labelTextOpacity), 0, 1)
+  value.labelTextColorBinding = normalizeBinding(value.labelTextColorBinding)
   value.labelBorderColor = color(value.labelBorderColor, smartConnectorDefaults.labelBorderColor)
   value.labelBorderOpacity = clamp(Number(value.labelBorderOpacity), 0, 1)
+  value.labelBorderColorBinding = normalizeBinding(value.labelBorderColorBinding)
   value.labelBackground = ['NONE', 'PAGE', 'CUSTOM'].includes(value.labelBackground) ? value.labelBackground : 'PAGE'
   value.labelBackgroundColor = color(value.labelBackgroundColor, smartConnectorDefaults.labelBackgroundColor)
   value.labelBackgroundOpacity = clamp(Number(value.labelBackgroundOpacity), 0, 1)
@@ -193,35 +303,121 @@ function rgb(hex: string): RGB {
   return { r: parseInt(hex.slice(1, 3), 16) / 255, g: parseInt(hex.slice(3, 5), 16) / 255, b: parseInt(hex.slice(5, 7), 16) / 255 }
 }
 
-function connectorNodes(): VectorNode[] {
-  return figma.currentPage.children.filter(isSmartConnector)
+/** Плоский SolidPaint по hex, либо тот же paint с привязкой к переменной
+ *  файла (`figma.variables.setBoundVariableForPaint`). `hex`/`opacity` в
+ *  конфиге остаются как fallback-превью и на случай, если переменную потом
+ *  удалят из файла. */
+async function resolvePaint(hex: string, opacity: number, binding: SmartConnectorColorBinding | null | undefined): Promise<SolidPaint> {
+  if (binding?.kind === 'VARIABLE') {
+    const variable = await figma.variables.getVariableByIdAsync(binding.id)
+    if (variable) {
+      const bound = figma.variables.setBoundVariableForPaint({ type: 'SOLID', color: rgb(hex) }, 'color', variable) as SolidPaint
+      return { ...bound, opacity }
+    }
+  }
+  return { type: 'SOLID', color: rgb(hex), opacity }
+}
+
+/** Применяет цвет STROKE-а узла: paint-стиль файла — через `strokeStyleId`
+ *  (сам управляет своим Paint[], ручной .strokes после него нельзя ставить —
+ *  отвяжет стиль), переменная/обычный hex — обычным присваиванием .strokes
+ *  (которое само снимает любой ранее привязанный стиль). Откат на плоский
+ *  paint, если стиль/переменную впоследствии удалили из файла. */
+async function applyStrokeColor(
+  node: MinimalStrokesMixin,
+  hex: string,
+  opacity: number,
+  binding: SmartConnectorColorBinding | null | undefined
+): Promise<void> {
+  if (binding?.kind === 'STYLE') {
+    try {
+      await node.setStrokeStyleIdAsync(binding.id)
+      return
+    } catch {
+      // Style was deleted from the file — fall through to a plain paint.
+    }
+  }
+  node.strokes = [await resolvePaint(hex, opacity, binding)]
+}
+
+/** То же самое для FILL-а (текст лейбла). */
+async function applyFillColor(
+  node: MinimalFillsMixin,
+  hex: string,
+  opacity: number,
+  binding: SmartConnectorColorBinding | null | undefined
+): Promise<void> {
+  if (binding?.kind === 'STYLE') {
+    try {
+      await node.setFillStyleIdAsync(binding.id)
+      return
+    } catch {
+      // Style was deleted from the file — fall through to a plain paint.
+    }
+  }
+  node.fills = [await resolvePaint(hex, opacity, binding)]
+}
+
+/** Page children plus the direct children of every known container frame
+ *  (see `containerFrameIds` above) — bounded by actual connector usage, not
+ *  a recursive scan of the whole document. */
+async function connectorNodes(): Promise<VectorNode[]> {
+  const results: VectorNode[] = [...figma.currentPage.children.filter(isSmartConnector)]
+  for (const id of containerFrameIds) {
+    const frame = await figma.getNodeByIdAsync(id)
+    if (frame && frame.type === 'FRAME') results.push(...frame.children.filter(isSmartConnector))
+  }
+  return results
 }
 
 function connectorPairKey(data: SmartConnectorData): string {
   return [data.aId, data.bId].sort().join('|')
 }
 
-function refreshOwnedIndex(): void {
+function refreshOwnedIndex(): Promise<void> {
   knownOwnedIds = new Set<string>()
   watchedEndpointIds = new Set<string>()
+  watchedAncestorIds = new Set<string>()
   labelByConnectorId = new Map<string, string>()
-  for (const node of figma.currentPage.children) {
-    if (isSmartConnector(node)) {
-      knownOwnedIds.add(node.id)
-      const data = parseData(node)
-      if (data) {
-        watchedEndpointIds.add(data.aId)
-        watchedEndpointIds.add(data.bId)
-        if (data.labelId) labelByConnectorId.set(node.id, data.labelId)
+  const scan = (children: readonly SceneNode[]): void => {
+    for (const node of children) {
+      if (isSmartConnector(node)) {
+        knownOwnedIds.add(node.id)
+        const data = parseData(node)
+        if (data) {
+          watchedEndpointIds.add(data.aId)
+          watchedEndpointIds.add(data.bId)
+          if (data.labelId) labelByConnectorId.set(node.id, data.labelId)
+        }
+      } else if (isSmartConnectorLabel(node)) {
+        knownOwnedIds.add(node.id)
+        try {
+          const labelData = JSON.parse(node.getSharedPluginData(NAMESPACE, LABEL_DATA_KEY)) as { connectorId?: string }
+          if (labelData.connectorId) labelByConnectorId.set(labelData.connectorId, node.id)
+        } catch { /* Ignore malformed owned labels. */ }
       }
-    } else if (isSmartConnectorLabel(node)) {
-      knownOwnedIds.add(node.id)
-      try {
-        const labelData = JSON.parse(node.getSharedPluginData(NAMESPACE, LABEL_DATA_KEY)) as { connectorId?: string }
-        if (labelData.connectorId) labelByConnectorId.set(labelData.connectorId, node.id)
-      } catch { /* Ignore malformed owned labels. */ }
     }
   }
+  scan(figma.currentPage.children)
+  return (async () => {
+    const stale: string[] = []
+    for (const id of containerFrameIds) {
+      const frame = await figma.getNodeByIdAsync(id)
+      if (frame && frame.type === 'FRAME') scan(frame.children)
+      else stale.push(id)
+    }
+    if (stale.length) {
+      for (const id of stale) containerFrameIds.delete(id)
+      persistContainerIndex()
+    }
+    // watchedEndpointIds above only has ids at this point — resolve each to
+    // its actual node so its ancestor chain (frames it lives inside) is
+    // also watched. Bounded by distinct-endpoint count, not document size.
+    for (const id of watchedEndpointIds) {
+      const node = await figma.getNodeByIdAsync(id)
+      if (node) registerWatchedAncestors(node)
+    }
+  })()
 }
 
 function laneAssignments(nodes: VectorNode[]): Map<string, number> {
@@ -280,13 +476,21 @@ const fontStyle: Record<SmartConnectorConfig['labelFontWeight'], string> = {
 
 async function getOrCreateLabel(connector: VectorNode, data: SmartConnectorData): Promise<FrameNode> {
   const existing = data.labelId ? await figma.getNodeByIdAsync(data.labelId) : null
-  if (isSmartConnectorLabel(existing)) return existing
+  if (isSmartConnectorLabel(existing)) {
+    // Keep the label co-parented with its connector (see createOne's
+    // reparenting into a common container frame) — an existing label
+    // created before that container existed, or whose connector's
+    // container changed, would otherwise sit in the wrong parent.
+    if (connector.parent && existing.parent?.id !== connector.parent.id) connector.parent.appendChild(existing)
+    return existing
+  }
   const frame = figma.createFrame()
   frame.name = `Smart Connector Label · ${connector.name}`
   frame.layoutMode = 'HORIZONTAL'
   frame.primaryAxisSizingMode = 'AUTO'
   frame.counterAxisSizingMode = 'AUTO'
   frame.setSharedPluginData(NAMESPACE, LABEL_DATA_KEY, JSON.stringify({ version: 1, connectorId: connector.id }))
+  if (connector.parent) connector.parent.appendChild(frame)
   data.labelId = frame.id
   knownOwnedIds.add(frame.id)
   labelByConnectorId.set(connector.id, frame.id)
@@ -312,6 +516,13 @@ async function renderLabel(connector: VectorNode, data: SmartConnectorData, rout
     return
   }
   const frame = await getOrCreateLabel(connector, data)
+  // Figma shows a node's own `name` as a hover tooltip on canvas — the
+  // technical default ("Smart Connector Label · Smart Connector · A → B")
+  // read as an unwanted internal detail exposed to anyone hovering the
+  // label. Rename to the label's own visible text instead, kept in sync
+  // on every render (not just at creation) so editing the label text also
+  // updates what the canvas tooltip shows.
+  frame.name = config.labelText.trim().slice(0, 80)
   let text = frame.children.find((node): node is TextNode => node.type === 'TEXT')
   if (!text) {
     text = figma.createText()
@@ -326,7 +537,7 @@ async function renderLabel(connector: VectorNode, data: SmartConnectorData, rout
   text.fontSize = config.labelFontSize
   text.characters = config.labelText
   text.textAutoResize = 'WIDTH_AND_HEIGHT'
-  text.fills = [{ type: 'SOLID', color: rgb(config.labelTextColor), opacity: config.labelTextOpacity }]
+  await applyFillColor(text, config.labelTextColor, config.labelTextOpacity, config.labelTextColorBinding)
   frame.paddingLeft = frame.paddingRight = config.labelPaddingX
   frame.paddingTop = frame.paddingBottom = config.labelPaddingY
   frame.cornerRadius = config.labelCornerRadius
@@ -335,29 +546,46 @@ async function renderLabel(connector: VectorNode, data: SmartConnectorData, rout
     const background = pageBackground()
     frame.fills = background ? [{ ...background, opacity: config.labelBackgroundOpacity }] : [{ type: 'SOLID', color: rgb('#FFFFFF'), opacity: config.labelBackgroundOpacity }]
   } else frame.fills = [{ type: 'SOLID', color: rgb(config.labelBackgroundColor), opacity: config.labelBackgroundOpacity }]
-  frame.strokes = config.labelBorderWidth > 0
-    ? [{ type: 'SOLID', color: rgb(config.labelBorderColor), opacity: config.labelBorderOpacity }]
-    : []
+  if (config.labelBorderWidth > 0) await applyStrokeColor(frame, config.labelBorderColor, config.labelBorderOpacity, config.labelBorderColorBinding)
+  else frame.strokes = []
   frame.strokeWeight = config.labelBorderWidth
   const anchor = pointAtRoute(route, config.labelPosition)
-  frame.x = config.labelAlign === 'START' ? anchor.x : config.labelAlign === 'END' ? anchor.x - frame.width : anchor.x - frame.width / 2
-  frame.y = anchor.y - frame.height / 2
+  const absX = config.labelAlign === 'START' ? anchor.x : config.labelAlign === 'END' ? anchor.x - frame.width : anchor.x - frame.width / 2
+  const absY = anchor.y - frame.height / 2
+  // `route`/`anchor` are in absolute page coordinates; frame.x/y are
+  // relative to whatever parent it's actually in (page, or a common
+  // container frame — see createOne/commonContainerFrame).
+  const offset = frame.parent && frame.parent.type === 'FRAME' ? (frameOffset(frame.parent) ?? { x: 0, y: 0 }) : { x: 0, y: 0 }
+  frame.x = absX - offset.x
+  frame.y = absY - offset.y
 }
 
 async function render(connector: VectorNode, data: SmartConnectorData, lanePx = 0): Promise<'ok' | 'broken'> {
   const [a, b] = await Promise.all([figma.getNodeByIdAsync(data.aId), figma.getNodeByIdAsync(data.bId)])
   if (!isSceneNode(a) || !isSceneNode(b) || !a.absoluteBoundingBox || !b.absoluteBoundingBox) return 'broken'
+
   const route = routeConnector(a.absoluteBoundingBox, b.absoluteBoundingBox, data.config, lanePx)
   const network = networkFor(route, data.config)
-  const fingerprint = JSON.stringify([network.minX, network.minY, network.vertices, network.segments])
+  // network.minX/minY are absolute page coordinates (routeConnector works
+  // from absoluteBoundingBox); connector.x/y are relative to its actual
+  // parent, which may be a common container frame (after Bake), not the
+  // page — fold the offset-adjusted target into the fingerprint itself
+  // (not the raw absolute value), otherwise baking/unbaking a connector
+  // whose absolute route hasn't changed would skip the .x/.y write
+  // entirely (same fingerprint as before) and leave it at its stale,
+  // now-wrongly-interpreted position.
+  const parentOffset = connector.parent && connector.parent.type === 'FRAME' ? (frameOffset(connector.parent) ?? { x: 0, y: 0 }) : { x: 0, y: 0 }
+  const targetX = network.minX - parentOffset.x
+  const targetY = network.minY - parentOffset.y
+  const fingerprint = JSON.stringify([connector.parent?.id, targetX, targetY, network.vertices, network.segments])
   if (lastGeometryFingerprint.get(connector.id) !== fingerprint) {
     await connector.setVectorNetworkAsync({ vertices: network.vertices, segments: network.segments, regions: [] })
-    connector.x = network.minX
-    connector.y = network.minY
+    connector.x = targetX
+    connector.y = targetY
     lastGeometryFingerprint.set(connector.id, fingerprint)
   }
   connector.fills = []
-  connector.strokes = [{ type: 'SOLID', color: rgb(data.config.color), opacity: data.config.opacity }]
+  await applyStrokeColor(connector, data.config.color, data.config.opacity, data.config.colorBinding)
   connector.strokeWeight = data.config.strokeWeight
   connector.strokeJoin = 'ROUND'
   connector.dashPattern = data.config.strokeStyle === 'DASHED' ? [data.config.dash, data.config.gap] : []
@@ -387,6 +615,7 @@ async function details(node: VectorNode): Promise<Record<string, unknown> | null
     aName: a?.name ?? 'Missing layer',
     bName: b?.name ?? 'Missing layer',
     broken: !isSceneNode(a) || !isSceneNode(b),
+    baked: node.parent?.type === 'FRAME',
     config: data.config
   }
 }
@@ -403,6 +632,18 @@ export async function getSmartConnectorState(): Promise<Record<string, unknown>>
   const selection = figma.currentPage.selection
   const selectedNode = selection.length === 1 ? await connectorForSelection(selection[0]) : null
   const selectedConnector = selectedNode ? await details(selectedNode) : null
+
+  // Multi-select: several connectors (or their labels) selected together on
+  // the Figma canvas. Resolved the same way as the single-select case above,
+  // then de-duplicated (a connector and its own label can both be in
+  // `selection` and would otherwise resolve to the same node twice).
+  let selectedConnectors: Array<Record<string, unknown>> = []
+  if (selection.length > 1) {
+    const resolved = await Promise.all(selection.map(connectorForSelection))
+    const unique = [...new Map(resolved.filter((n): n is VectorNode => n !== null).map((n) => [n.id, n])).values()]
+    if (unique.length > 1) selectedConnectors = (await Promise.all(unique.map(details))).filter((d): d is Record<string, unknown> => d !== null)
+  }
+
   const targets = selectedTargets()
   return {
     connected: true,
@@ -410,7 +651,8 @@ export async function getSmartConnectorState(): Promise<Record<string, unknown>>
     canCreate: targets.length === 2,
     canBulkCreate: targets.length >= 3,
     selectedConnector,
-    connectors: (await Promise.all(connectorNodes().map(details))).filter(Boolean)
+    selectedConnectors,
+    connectors: (await Promise.all((await connectorNodes()).map(details))).filter(Boolean)
   }
 }
 
@@ -430,10 +672,25 @@ async function createOne(a: SceneNode, b: SceneNode, configInput: Partial<SmartC
   const data: SmartConnectorData = { version: 2, aId: a.id, bId: b.id, config: configFrom(configInput) }
   connector.name = `Smart Connector · ${a.name} → ${b.name}`
   writeData(connector, data)
-  connector.setRelaunchData({ edit: 'Edit smart connector' })
+  try {
+    connector.setRelaunchData({ edit: 'Edit smart connector' })
+  } catch {
+    // Relaunch buttons need a manifest "id". Not essential to connector
+    // creation — don't let a manifest regression break connector drawing.
+  }
+  // Deliberately NOT reparented into a container frame here — automatic
+  // reparenting (both at creation and on every render) visibly broke a live
+  // file in web-to-figma: appendChild-ing into an auto-layout or grid frame
+  // hands the connector's position to that layout engine instead of our own
+  // routing, since layoutMode wasn't checked before moving it in.
+  // Reparenting is an explicit, user-triggered action — see
+  // bakeSmartConnectors() below ("Bake" in the UI) — which handles
+  // auto-layout/grid frames correctly (layoutPositioning = 'ABSOLUTE').
   knownOwnedIds.add(connector.id)
   watchedEndpointIds.add(a.id)
   watchedEndpointIds.add(b.id)
+  registerWatchedAncestors(a)
+  registerWatchedAncestors(b)
   return connector
 }
 
@@ -504,6 +761,32 @@ export async function updateSmartConnector(params: Record<string, unknown>): Pro
   return (await details(node)) ?? {}
 }
 
+/** Массовое редактирование: несколько выделенных на канвасе коннекторов
+ *  правятся ОДНИМ patch'ем (не полной заменой config) — так изменение,
+ *  скажем, только цвета не стирает у каждого коннектора его собственные
+ *  side/offset/routing. Портировано из web-to-figma. Standalone-UI пока не
+ *  показывает мульти-выделение отдельным баннером — команда работает и
+ *  готова к использованию, но кнопки на неё пока нет. */
+export async function updateManySmartConnectors(params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const ids = Array.isArray(params.connectorIds)
+    ? params.connectorIds.filter((id): id is string => typeof id === 'string')
+    : []
+  if (!ids.length) throw new Error('connectorIds must be a non-empty array.')
+  const patch = (params.patch ?? {}) as Partial<SmartConnectorConfig>
+  let updated = 0
+  for (const id of ids) {
+    const node = await figma.getNodeByIdAsync(id)
+    if (!isSmartConnector(node)) continue
+    const data = parseData(node)
+    if (!data) continue
+    data.config = configFrom({ ...data.config, ...patch })
+    writeData(node, data)
+    updated += 1
+  }
+  await updateAllSmartConnectors(true)
+  return { updated }
+}
+
 export async function swapSmartConnector(params: Record<string, unknown>): Promise<Record<string, unknown>> {
   const node = await figma.getNodeByIdAsync(String(params.connectorId ?? ''))
   if (!isSmartConnector(node)) throw new Error('Smart connector not found.')
@@ -513,10 +796,13 @@ export async function swapSmartConnector(params: Record<string, unknown>): Promi
   ;[data.config.sideA, data.config.sideB] = [data.config.sideB, data.config.sideA]
   ;[data.config.offsetA, data.config.offsetB] = [data.config.offsetB, data.config.offsetA]
   ;[data.config.marginA, data.config.marginB] = [data.config.marginB, data.config.marginA]
-  // arrowA/arrowB deliberately NOT swapped — see web-to-figma's copy of this
-  // function for the full explanation. In short: swapping it together with
-  // aId/bId keeps the arrowhead pinned to the same physical node, cancelling
-  // the swap out visually instead of reversing it.
+  // arrowA/arrowB deliberately NOT swapped: side/offset/margin describe a
+  // physical port on whichever node now occupies that slot, so they must
+  // travel with the aId/bId swap above. Arrow style is a property of the
+  // SLOT itself (by default arrowB carries the arrowhead, i.e. "the target
+  // end has the arrow") — swapping it together with aId/bId would keep the
+  // arrowhead pinned to the same physical node, cancelling the swap out
+  // visually. Leaving it alone is what actually reverses the arrow on canvas.
   const [a, b] = await Promise.all([figma.getNodeByIdAsync(data.aId), figma.getNodeByIdAsync(data.bId)])
   node.name = `Smart Connector · ${a?.name ?? 'Missing'} → ${b?.name ?? 'Missing'}`
   writeData(node, data)
@@ -525,7 +811,7 @@ export async function swapSmartConnector(params: Record<string, unknown>): Promi
 }
 
 export async function updateAllSmartConnectors(force = true): Promise<{ updated: number; broken: number }> {
-  const nodes = connectorNodes()
+  const nodes = await connectorNodes()
   const lanes = laneAssignments(nodes)
   let updated = 0
   let broken = 0
@@ -537,6 +823,82 @@ export async function updateAllSmartConnectors(force = true): Promise<{ updated:
     else broken += 1
   }
   return { updated, broken }
+}
+
+/** Explicit, user-triggered "Bake" action — moves every connector (and its
+ *  label) that has a common frame ancestor for its two endpoints from the
+ *  page into that frame, so it shows up in Figma's Prototype presentation
+ *  and in frame image/PDF/SVG export (both only ever render a frame's own
+ *  subtree). Deliberately NOT automatic (see the comment in createOne()) —
+ *  an auto-layout or grid container frame would otherwise hijack the
+ *  connector's position via its own layout engine the instant it becomes a
+ *  child. Handles that case correctly instead: after reparenting, sets
+ *  `layoutPositioning = 'ABSOLUTE'` on the connector/label when the
+ *  container's `layoutMode` isn't `'NONE'`, which is exactly Figma's own
+ *  "remove from auto layout flow, use manual position" per-child override —
+ *  the container's layout is left completely alone, nothing else in it
+ *  moves. Connectors whose endpoints have no common frame ancestor
+ *  (different top-level frames, or directly on the page) are left exactly
+ *  where they are — there's no frame to bake them into. Idempotent:
+ *  already-baked connectors are skipped (checked by parent id) so running
+ *  it again is always safe. */
+export async function bakeSmartConnectors(): Promise<{ baked: number; skipped: number }> {
+  const nodes = await connectorNodes()
+  let baked = 0
+  let skipped = 0
+  for (const node of nodes) {
+    const data = parseData(node)
+    if (!data) { skipped += 1; continue }
+    const [a, b] = await Promise.all([figma.getNodeByIdAsync(data.aId), figma.getNodeByIdAsync(data.bId)])
+    if (!isSceneNode(a) || !isSceneNode(b)) { skipped += 1; continue }
+    const container = commonContainerFrame(a, b)
+    if (!container) { skipped += 1; continue }
+    try {
+      if (node.parent?.id !== container.id) container.appendChild(node)
+      if (container.layoutMode !== 'NONE') node.layoutPositioning = 'ABSOLUTE'
+      if (data.labelId) {
+        const label = await figma.getNodeByIdAsync(data.labelId)
+        if (isSmartConnectorLabel(label)) {
+          if (label.parent?.id !== container.id) container.appendChild(label)
+          if (container.layoutMode !== 'NONE') label.layoutPositioning = 'ABSOLUTE'
+        }
+      }
+      registerContainer(container.id)
+      baked += 1
+    } catch {
+      skipped += 1
+    }
+  }
+  await updateAllSmartConnectors(true)
+  return { baked, skipped }
+}
+
+/** Reverses bakeSmartConnectors() — moves every currently-baked connector
+ *  (and its label) back onto the page. Whatever stale x/y a node is left
+ *  with immediately after `appendChild` doesn't matter: the
+ *  `updateAllSmartConnectors(true)` call right after re-renders every
+ *  connector from scratch, and `render()`'s offset math resolves to
+ *  {x:0,y:0} for a page-level parent, so the final position is correct —
+ *  nothing actually shows the in-between state. */
+export async function unbakeSmartConnectors(): Promise<{ unbaked: number }> {
+  const nodes = await connectorNodes()
+  let unbaked = 0
+  for (const node of nodes) {
+    if (!node.parent || node.parent.type !== 'FRAME') continue
+    try {
+      figma.currentPage.appendChild(node)
+      const data = parseData(node)
+      if (data?.labelId) {
+        const label = await figma.getNodeByIdAsync(data.labelId)
+        if (isSmartConnectorLabel(label)) figma.currentPage.appendChild(label)
+      }
+      unbaked += 1
+    } catch {
+      // Best-effort.
+    }
+  }
+  await updateAllSmartConnectors(true)
+  return { unbaked }
 }
 
 export async function selectSmartConnector(params: Record<string, unknown>): Promise<void> {
@@ -585,15 +947,27 @@ export function installSmartConnectorWatcher(onUpdated?: () => void): void {
       // itself be another connector's endpoint (connector-to-connector), so
       // its own geometry changes must still count when it's also watched —
       // see lastGeometryFingerprint above for why this can't loop forever.
-      if (!watchedEndpointIds.has(id)) return false
-      if (change.type === 'DELETE') return true
-      return change.type === 'PROPERTY_CHANGE' && change.properties.some((property) => GEOMETRY_PROPERTIES.has(property))
+      if (watchedEndpointIds.has(id)) {
+        if (change.type === 'DELETE') return true
+        return change.type === 'PROPERTY_CHANGE' && change.properties.some((property) => GEOMETRY_PROPERTIES.has(property))
+      }
+      // An endpoint's OWN x/y don't change when its PARENT moves (only its
+      // absoluteBoundingBox does) — without this, dragging a container
+      // frame around silently left every connector attached to something
+      // inside it un-rerouted. Not treated as relevant on DELETE: an
+      // ancestor's deletion doesn't fire a separate change for the
+      // endpoint itself either, so there's nothing extra to do here for
+      // that case — render() already reports 'broken' once it can't
+      // resolve the endpoint, the next time anything else triggers it.
+      if (watchedAncestorIds.has(id)) {
+        return change.type === 'PROPERTY_CHANGE' && change.properties.some((property) => GEOMETRY_PROPERTIES.has(property))
+      }
+      return false
     })
     if (!relevant) return
     if (timer) clearTimeout(timer)
     timer = setTimeout(() => {
-      refreshOwnedIndex()
-      void updateAllSmartConnectors(false).then(() => onUpdated?.())
+      void refreshOwnedIndex().then(() => updateAllSmartConnectors(false)).then(() => onUpdated?.())
     }, DEBOUNCE_MS)
   }
 
@@ -601,7 +975,8 @@ export function installSmartConnectorWatcher(onUpdated?: () => void): void {
     if (watchedPage) watchedPage.off('nodechange', onNodeChange)
     watchedPage = figma.currentPage
     watchedPage.on('nodechange', onNodeChange)
-    refreshOwnedIndex()
+    loadContainerIndex()
+    void refreshOwnedIndex()
   }
 
   watchCurrentPage()

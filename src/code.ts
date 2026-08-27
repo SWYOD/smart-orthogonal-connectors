@@ -1,6 +1,7 @@
 /// <reference types="@figma/plugin-typings" />
 
 import {
+  bakeSmartConnectors,
   bulkCreateSmartConnectors,
   createSmartConnector,
   deleteSmartConnector,
@@ -8,6 +9,7 @@ import {
   installSmartConnectorWatcher,
   selectSmartConnector,
   swapSmartConnector,
+  unbakeSmartConnectors,
   updateAllSmartConnectors,
   updateSmartConnector
 } from './connectorEngine'
@@ -62,6 +64,12 @@ figma.ui.onmessage = async (message: {
     } else if (message.type === 'update-all') {
       const result = await updateAllSmartConnectors(true)
       await sendState(`Updated ${result.updated}; broken ${result.broken}.`)
+    } else if (message.type === 'bake') {
+      const result = await bakeSmartConnectors()
+      await sendState(`Baked ${result.baked}; skipped ${result.skipped}.`)
+    } else if (message.type === 'unbake') {
+      const result = await unbakeSmartConnectors()
+      await sendState(`Unbaked ${result.unbaked}.`)
     } else if (message.type === 'select') {
       await selectSmartConnector({ connectorId: message.id })
     } else if (message.type === 'delete') {
