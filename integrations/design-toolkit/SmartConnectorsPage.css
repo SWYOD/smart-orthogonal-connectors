@@ -1,0 +1,124 @@
+.smart-connectors-page { align-items: flex-start; }
+.smart-connectors-page .tool-page__header { width: 100%; }
+.smart-connectors-shell {
+  width: min(100%, 360px);
+  min-height: 560px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-card);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 16%);
+  font-size: 12px;
+}
+.smart-connectors-topbar {
+  min-height: 44px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--color-border);
+}
+.smart-connectors-mark {
+  width: 19px;
+  height: 19px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  background: var(--color-text);
+  color: var(--color-card);
+}
+.smart-connectors-title { min-width: 0; flex: 1; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.smart-connectors-live { display: flex; align-items: center; gap: 6px; color: var(--color-text-muted); }
+.smart-connectors-live::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--color-text-muted); }
+.smart-connectors-live.is-online::before { background: #32bd73; }
+.smart-connectors-tabs { min-height: 38px; padding: 5px 9px; display: flex; align-items: center; gap: 3px; border-bottom: 1px solid var(--color-border); }
+.smart-connectors-tab, .smart-connectors-icon-button {
+  height: 28px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+.smart-connectors-tab { padding: 0 9px; }
+.smart-connectors-tab:hover, .smart-connectors-icon-button:hover:not(:disabled) { color: var(--color-text); background: var(--color-surface-hover); }
+.smart-connectors-tab.is-active { color: var(--color-text); background: var(--color-surface-hover); font-weight: 600; }
+.smart-connectors-tabs-spacer { flex: 1; }
+.smart-connectors-icon-button { width: 28px; display: grid; place-items: center; }
+.smart-connectors-content { min-height: 0; flex: 1; }
+.smart-connectors-banner { margin: 10px 11px 0; padding: 9px 10px; border: 1px solid #ce9b3d66; border-radius: 6px; color: #c8902b; background: #ce9b3d12; line-height: 1.4; }
+.smart-connectors-section { padding: 15px 12px; border-bottom: 1px solid var(--color-border); }
+.smart-connectors-section-head { min-height: 18px; margin-bottom: 10px; display: flex; align-items: center; gap: 8px; font-weight: 650; }
+.smart-connectors-section-head > :first-child { flex: 1; }
+.smart-connectors-meta { color: var(--color-text-muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.smart-connectors-selection { min-height: 36px; display: flex; align-items: center; gap: 8px; padding: 4px 5px 4px 9px; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-surface); }
+.smart-connectors-status-dot { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--color-text-muted); }
+.smart-connectors-selection.is-ready .smart-connectors-status-dot { background: #32bd73; }
+.smart-connectors-selection-text { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-muted); }
+.smart-connectors-selection.is-ready .smart-connectors-selection-text { color: var(--color-text); }
+.smart-connectors-primary, .smart-connectors-footer button {
+  min-height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 5px;
+  padding: 0 9px;
+  cursor: pointer;
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+}
+.smart-connectors-primary { background: var(--color-accent); color: white; font-weight: 600; }
+.smart-connectors-primary:disabled, .smart-connectors-footer button:disabled, .smart-connectors-icon-button:disabled { cursor: default; opacity: .42; }
+.smart-connectors-notice { margin-top: 9px; padding: 8px 9px; border-radius: 6px; color: var(--color-text-muted); background: var(--color-surface); line-height: 1.45; }
+.smart-connectors-connection-name { min-height: 31px; padding: 7px 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 5px; color: var(--color-text-muted); background: var(--color-surface); }
+.smart-connectors-endpoint { margin-top: 13px; }
+.smart-connectors-endpoint-head { margin-bottom: 7px; display: flex; align-items: center; gap: 7px; min-width: 0; }
+.smart-connectors-endpoint-head > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.smart-connectors-endpoint-badge { width: 19px; height: 19px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 4px; background: var(--color-surface-hover); font-size: 10px; font-weight: 700; }
+.smart-connectors-endpoint-controls { display: grid; grid-template-columns: 76px 1fr 62px; gap: 6px; }
+.smart-connectors-endpoint-controls select, .smart-connectors-endpoint-controls input, .smart-connectors-input, .smart-connectors-color {
+  min-width: 0;
+  width: 100%;
+  height: 31px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  outline: none;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+}
+.smart-connectors-endpoint-controls select, .smart-connectors-endpoint-controls input, .smart-connectors-input { padding: 0 8px; }
+.smart-connectors-endpoint-controls select:hover, .smart-connectors-endpoint-controls input:hover, .smart-connectors-input:hover { border-color: var(--color-border); }
+.smart-connectors-endpoint-controls select:focus, .smart-connectors-endpoint-controls input:focus, .smart-connectors-input:focus { border-color: var(--color-accent); }
+.smart-connectors-side-picker { height: 31px; padding: 2px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; border-radius: 5px; background: var(--color-surface); }
+.smart-connectors-side-picker button { min-width: 0; display: grid; place-items: center; border: 0; border-radius: 3px; background: transparent; color: var(--color-text-muted); cursor: pointer; }
+.smart-connectors-side-picker button:hover { color: var(--color-text); background: var(--color-surface-hover); }
+.smart-connectors-side-picker button.is-active { color: white; background: var(--color-accent); }
+.smart-connectors-side-picker button[data-side='LEFT'] svg { transform: rotate(180deg); }
+.smart-connectors-side-picker button[data-side='TOP'] svg { transform: rotate(-90deg); }
+.smart-connectors-side-picker button[data-side='BOTTOM'] svg { transform: rotate(90deg); }
+.smart-connectors-list { display: flex; flex-direction: column; gap: 4px; }
+.smart-connectors-item { min-height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; overflow: hidden; border: 0; border-radius: 5px; background: transparent; color: var(--color-text); text-align: left; cursor: pointer; }
+.smart-connectors-item:hover, .smart-connectors-item.is-active { background: var(--color-surface-hover); }
+.smart-connectors-item.is-broken { color: #df6262; }
+.smart-connectors-item > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.smart-connectors-line { width: 22px; height: 1px; flex: 0 0 auto; background: currentColor; opacity: .7; }
+.smart-connectors-empty { padding: 7px 8px; color: var(--color-text-muted); }
+.smart-connectors-control-row { min-height: 35px; margin-top: 7px; display: grid; grid-template-columns: 92px 1fr; gap: 8px; align-items: center; color: var(--color-text-muted); }
+.smart-connectors-control-row:first-of-type { margin-top: 0; }
+.smart-connectors-control-row > :last-child { color: var(--color-text); }
+.smart-connectors-segmented { height: 31px; padding: 2px; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 1px; border-radius: 5px; background: var(--color-surface); }
+.smart-connectors-segmented button { border: 0; border-radius: 3px; background: transparent; color: var(--color-text-muted); cursor: pointer; }
+.smart-connectors-segmented button.is-active { background: var(--color-card); color: var(--color-text); }
+.smart-connectors-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.smart-connectors-color { padding: 0 8px; display: flex; align-items: center; gap: 8px; }
+.smart-connectors-color input[type='color'] { width: 17px; height: 17px; padding: 0; border: 0; border-radius: 3px; background: transparent; overflow: hidden; }
+.smart-connectors-color input[type='text'] { min-width: 0; flex: 1; height: 27px; padding: 0; border: 0; outline: none; background: transparent; color: var(--color-text); font: inherit; text-transform: uppercase; }
+.smart-connectors-footer { min-height: 50px; padding: 8px 10px; display: flex; align-items: center; gap: 6px; border-top: 1px solid var(--color-border); }
+.smart-connectors-footer .smart-connectors-save { flex: 1; background: var(--color-accent); color: white; font-weight: 600; }
+.smart-connectors-footer .is-danger { color: #df6262; }
+@media (max-width: 560px) { .smart-connectors-page { padding: 16px; } .smart-connectors-shell { width: 100%; } }
