@@ -1,6 +1,6 @@
 {
   "name": "figma-smart-orthogonal-connectors",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "scripts": {
     "build": "esbuild src/code.ts --bundle --outfile=dist/code.js --target=es6",
