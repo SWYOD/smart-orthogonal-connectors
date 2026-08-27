@@ -168,9 +168,12 @@ function ancestorChain(node: BaseNode): BaseNode[] {
  *  different top-level frames (or directly on the page) have no common
  *  frame; the connector then stays page-level. */
 export function commonContainerFrame(a: SceneNode, b: SceneNode): FrameNode | null {
-  const bAncestors = new Set(ancestorChain(b))
-  for (const node of ancestorChain(a)) {
-    if (node.type === 'FRAME' && bAncestors.has(node) && frameOffset(node)) return node
+  // Includes each endpoint itself, not just its strict ancestors: if b is
+  // (or is nested inside) a FRAME endpoint a itself, a already correctly
+  // contains both and is the tightest possible container.
+  const bChain = new Set<BaseNode>([b, ...ancestorChain(b)])
+  for (const node of [a, ...ancestorChain(a)]) {
+    if (node.type === 'FRAME' && bChain.has(node) && frameOffset(node)) return node
   }
   return null
 }
@@ -825,14 +828,18 @@ export async function updateAllSmartConnectors(force = true): Promise<{ updated:
   return { updated, broken }
 }
 
-/** Nearest FRAME ancestor of `node` (not group/section/page) — the frame the
- *  endpoint is actually drawn inside, stopping at the FIRST frame found
- *  going up, never further. Deliberately does NOT walk all the way to the
- *  page: a node's outermost page-level ancestor in a real file is often a
- *  huge organizational SECTION containing hundreds of unrelated frames —
- *  wrapping or moving that would be a wildly oversized, dangerous mutation
- *  for what's meant to be "the frame this one diagram's boxes live in." */
+/** Nearest FRAME at or above `node` (not group/section/page) — the frame the
+ *  endpoint is actually drawn inside, or the endpoint itself when it's
+ *  already a frame (a connector directly between two top-level frames is a
+ *  real, common case — missing this left it unable to bake at all).
+ *  Stopping at the first frame found, never further: deliberately does NOT
+ *  walk all the way to the page — a node's outermost page-level ancestor in
+ *  a real file is often a huge organizational SECTION containing hundreds
+ *  of unrelated frames — wrapping or moving that would be a wildly
+ *  oversized, dangerous mutation for what's meant to be "the frame this one
+ *  diagram's boxes live in." */
 export function nearestFrame(node: SceneNode): FrameNode | null {
+  if (node.type === 'FRAME') return node
   let current: BaseNode | null = node.parent
   while (current && current.type !== 'PAGE') {
     if (current.type === 'FRAME') return current
@@ -923,6 +930,21 @@ function ensureWrapped(a: SceneNode, b: SceneNode, tracker: Map<string, FrameNod
   return wrapper
 }
 
+/** Connectors to act on for Bake/Unbake: an explicit subset (the current
+ *  Figma selection) when given, else every connector — same "selection
+ *  scopes it, empty selection means everything" pattern
+ *  `updateManySmartConnectors` already uses. Without this, baking or
+ *  unbaking always touched the WHOLE page, so once anything was baked there
+ *  was no way to bake more without also re-processing (or, worse, being
+ *  stuck only able to unbake) everything already-placed elsewhere. */
+async function connectorsInScope(connectorIds?: string[]): Promise<VectorNode[]> {
+  if (connectorIds && connectorIds.length) {
+    const resolved = await Promise.all(connectorIds.map((id) => figma.getNodeByIdAsync(id)))
+    return resolved.filter(isSmartConnector)
+  }
+  return connectorNodes()
+}
+
 /** Explicit, user-triggered "Bake" action — moves every connector (and its
  *  label) that has a common frame ancestor for its two endpoints from the
  *  page into that frame, so it shows up in Figma's Prototype presentation
@@ -944,8 +966,8 @@ function ensureWrapped(a: SceneNode, b: SceneNode, tracker: Map<string, FrameNod
  *
  *  Idempotent: already-baked connectors are skipped (checked by parent id)
  *  so running it again is always safe. */
-export async function bakeSmartConnectors(): Promise<{ baked: number; skipped: number; wrapped: number }> {
-  const nodes = await connectorNodes()
+export async function bakeSmartConnectors(connectorIds?: string[]): Promise<{ baked: number; skipped: number; wrapped: number }> {
+  const nodes = await connectorsInScope(connectorIds)
   let baked = 0
   let skipped = 0
   const wrapperTracker = new Map<string, FrameNode>()
@@ -984,8 +1006,8 @@ export async function bakeSmartConnectors(): Promise<{ baked: number; skipped: n
  *  connector from scratch, and `render()`'s offset math resolves to
  *  {x:0,y:0} for a page-level parent, so the final position is correct —
  *  nothing actually shows the in-between state. */
-export async function unbakeSmartConnectors(): Promise<{ unbaked: number }> {
-  const nodes = await connectorNodes()
+export async function unbakeSmartConnectors(connectorIds?: string[]): Promise<{ unbaked: number }> {
+  const nodes = await connectorsInScope(connectorIds)
   let unbaked = 0
   for (const node of nodes) {
     if (!node.parent || node.parent.type !== 'FRAME') continue
